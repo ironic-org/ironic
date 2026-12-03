@@ -9,11 +9,13 @@ set -euo pipefail
 #   ./scripts/release.sh major        → bump major (0.1.8 → 1.0.0)
 #
 # Automatically:
-#   1. Bumps version in Cargo.toml (workspace + internal deps)
-#   2. Generates CHANGELOG.md from git commits since last tag
-#   3. Updates the releases pages (docs/content/docs/releases/) from CHANGELOG.md
+#   1. Bumps the package version in Cargo.toml and the internal
+#      ironic / ironic-macros dependencies (never third-party deps)
+#   2. Moves [Unreleased] in CHANGELOG.md to a dated [X.Y.Z] entry
+#      (or builds one from git commits since the last tag)
+#   3. Syncs the version shown in the docs
 #   4. Runs pre-flight checks (fmt, clippy, all-features tests, docs build)
-#   5. Commits, tags, and pushes to GitHub
+#   5. Leaves commit, tag, and push to you
 #      (crates.io publish is handled by GitHub Actions on tag push)
 # ──────────────────────────────────────────────────────────────────────
 
@@ -27,6 +29,20 @@ YELLOW='\033[0;33m'
 NC='\033[0m'
 
 # ── helpers ──────────────────────────────────────────────────────────
+
+# In-place sed with extended regexes, on both BSD (macOS) and GNU sed.
+sedi() {
+    if [[ "$(uname)" == "Darwin" ]]; then
+        sed -i '' -E "$@"
+    else
+        sed -i -E "$@"
+    fi
+}
+
+# Escapes dots so a version can be used inside a regex.
+re() {
+    printf '%s' "$1" | sed 's/\./\\./g'
+}
 
 workspace_version() {
     grep '^version = ' "$CARGO_TOML" | head -1 | sed 's/.*"\(.*\)".*/\1/'
@@ -57,10 +73,12 @@ fi
 # ── step 1: bump Cargo.toml if needed ────────────────────────────────
 
 if [[ "$CURRENT" != "$NEW" ]]; then
-    if [[ "$(uname)" == "Darwin" ]]; then
-        sed -i '' "s/version = \"$CURRENT\"/version = \"$NEW\"/" "$CARGO_TOML"
-    else
-        sed -i "s/version = \"$CURRENT\"/version = \"$NEW\"/" "$CARGO_TOML"
+    # Only the package's own `version = "..."` line, which starts the line.
+    # Dependencies such as `redis = { version = "..." }` are left alone.
+    sedi "s/^version = \"$(re "$CURRENT")\"/version = \"$NEW\"/" "$CARGO_TOML"
+    if [[ "$(workspace_version)" != "$NEW" ]]; then
+        echo "error: could not bump the package version in $CARGO_TOML" >&2
+        exit 1
     fi
     echo -e "  ${GREEN}✓${NC} $CARGO_TOML"
 fi
@@ -69,13 +87,8 @@ fi
 
 CURRENT_DEP=$(grep 'ironic = { path = "."' "$CARGO_TOML" | sed 's/.*version = "\(.*\)".*/\1/')
 if [[ -n "$CURRENT_DEP" ]] && [[ "$CURRENT_DEP" != "$NEW" ]]; then
-    if [[ "$(uname)" == "Darwin" ]]; then
-        sed -i '' "s/ironic = { path = \".\", version = \"$CURRENT_DEP\"/ironic = { path = \".\", version = \"$NEW\"/" "$CARGO_TOML"
-        sed -i '' "s/ironic-macros = { path = \"crates\/ironic-macros\", version = \"$CURRENT_DEP\"/ironic-macros = { path = \"crates\/ironic-macros\", version = \"$NEW\"/" "$CARGO_TOML"
-    else
-        sed -i "s/ironic = { path = \".\", version = \"$CURRENT_DEP\"/ironic = { path = \".\", version = \"$NEW\"/" "$CARGO_TOML"
-        sed -i "s/ironic-macros = { path = \"crates\/ironic-macros\", version = \"$CURRENT_DEP\"/ironic-macros = { path = \"crates\/ironic-macros\", version = \"$NEW\"/" "$CARGO_TOML"
-    fi
+    sedi "s/^(ironic = \{ path = \"\.\", version = \")$(re "$CURRENT_DEP")\"/\1$NEW\"/" "$CARGO_TOML"
+    sedi "s/^(ironic-macros = \{ path = \"crates\/ironic-macros\", version = \")$(re "$CURRENT_DEP")\"/\1$NEW\"/" "$CARGO_TOML"
     echo -e "  ${GREEN}✓${NC} internal deps synced ($CURRENT_DEP → $NEW)"
 fi
 
@@ -92,7 +105,7 @@ UNRELEASED_BODY=$(echo "$UNRELEASED_RAW" | tail -n +2 | sed '$d' | sed '/^$/d')
 
 if [[ -n "$(echo "$UNRELEASED_BODY" | tr -d '[:space:]')" ]]; then
     echo "  • Using [Unreleased] section content (skipping git log)"
-    ENTRY="## [v${NEW}] - ${TODAY}
+    ENTRY="## [${NEW}] - ${TODAY}
 ${UNRELEASED_BODY}"
     USING_UNRELEASED=true
 else
@@ -147,7 +160,7 @@ else
     done <<< "$COMMITS"
 
     # Build new changelog entry with real newlines
-    ENTRY="## [v${NEW}] - ${TODAY}
+    ENTRY="## [${NEW}] - ${TODAY}
 "
     [[ -n "$added" ]] && ENTRY="${ENTRY}
 ### Added
@@ -209,32 +222,30 @@ else
     fi
 fi
 
-# ── step 4: sync current-version references in docs ───────────────────
+# ── step 4: sync the version shown in the docs ───────────────────────
 
-echo "→ Syncing version constant to v$NEW"
-if [[ -f "$ROOT/docs/lib/constants.ts" ]]; then
-    if [[ "$(uname)" == "Darwin" ]]; then
-        sed -i '' "s/export const CURRENT_VERSION = 'v\?[0-9.]*';/export const CURRENT_VERSION = '$NEW';/" "$ROOT/docs/lib/constants.ts"
-    else
-        sed -i "s/export const CURRENT_VERSION = 'v\?[0-9.]*';/export const CURRENT_VERSION = '$NEW';/" "$ROOT/docs/lib/constants.ts"
+echo "→ Syncing docs to v$NEW"
+DOCS_VERSION_FILES=(
+    "$ROOT/docs/lib/constants.ts|s/(export const CURRENT_VERSION = ')v?[0-9.]+(';)/\\1$NEW\\2/"
+    "$ROOT/docs/package.json|s/^(  \"version\": \")[0-9.]+(\",)/\\1$NEW\\2/"
+    "$ROOT/docs/content/docs/getting-started/getting-started.md|s/^(# → ironic )[0-9.]+$/\\1$NEW/"
+    "$ROOT/docs/content/docs/first-release.md|s/(# Ironic )[0-9.]+/\\1$NEW/; s/(starts with Ironic )[0-9.]+/\\1$NEW/"
+)
+for spec in "${DOCS_VERSION_FILES[@]}"; do
+    file="${spec%%|*}"
+    expression="${spec#*|}"
+    if [[ ! -f "$file" ]]; then
+        continue
     fi
-    echo -e "  ${GREEN}✓${NC} $ROOT/docs/lib/constants.ts"
-fi
-
-# ── step 5: sync first-release documentation ────────────────────────
-
-echo "→ Syncing first-release documentation"
-FIRST_RELEASE="$ROOT/docs/content/docs/first-release.md"
-if [[ -f "$FIRST_RELEASE" ]]; then
-    if [[ "$(uname)" == "Darwin" ]]; then
-        sed -i '' -E "s/(# Ironic )[0-9.]+/\\1$NEW/; s/(starts with Ironic )[0-9.]+/\\1$NEW/" "$FIRST_RELEASE"
+    sedi "$expression" "$file"
+    if grep -q "$NEW" "$file"; then
+        echo -e "  ${GREEN}✓${NC} $file"
     else
-        sed -i -E "s/(# Ironic )[0-9.]+/\\1$NEW/; s/(starts with Ironic )[0-9.]+/\\1$NEW/" "$FIRST_RELEASE"
+        echo -e "  ${YELLOW}!${NC} $file: version not found, update it by hand"
     fi
-    echo -e "  ${GREEN}✓${NC} $FIRST_RELEASE"
-fi
+done
 
-# ── step 6: pre-flight checks ───────────────────────────────────────
+# ── step 5: pre-flight checks ───────────────────────────────────────
 
 echo "→ Running pre-flight checks..."
 
@@ -250,7 +261,7 @@ cargo test --all-features
 echo "  • bun run build (docs)"
 bun install --frozen-lockfile --cwd "$ROOT/docs" && bun run --cwd "$ROOT/docs" build
 
-# ── step 7: hand off ────────────────────────────────────────────────
+# ── step 6: hand off ────────────────────────────────────────────────
 
 echo -e "${GREEN}╔══════════════════════════════════════════════════════╗${NC}"
 echo -e "${GREEN}║${NC}  🚀 Prepared ${CYAN}v$NEW${NC} for release"

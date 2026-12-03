@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- Release script no longer bumps third-party dependencies that share the old version, writes [X.Y.Z] changelog headers, and syncs every docs version reference on macOS
+
 ## [1.4.0] - 2026-12-03
 ### Added
 - Authorization: composable Access rules, Authorize guard, AccessControl roles with inheritance and wildcard permissions, Identity principal, and request-aware RequirePolicy guards

@@ -476,33 +476,6 @@ src/
     └── logging.rs             # Tracing subscriber setup
 ```
 
-### gRPC App
-
-```
-src/
-├── main.rs                    # Tonic server + DI container
-├── app.rs                     # AppModule with providers
-├── app_service.rs             # Root service
-├── modules/
-│   └── greet/
-│       ├── mod.rs
-│       ├── greeter_service.rs # Tonic Greeter impl
-│       └── greet_repository.rs
-├── platform/
-├── build.rs                   # Proto compilation
-└── proto/hello.proto          # Protobuf definitions
-```
-
-### GraphQL App
-
-```
-src/
-├── main.rs                    # Axum + async-graphql endpoint
-├── app.rs                     # AppModule
-├── app_service.rs             # Query root with #[Object]
-└── platform/
-```
-
 ---
 
 ## CLI Reference
@@ -510,10 +483,7 @@ src/
 | Command | Description |
 |---------|-------------|
 | `ironic new <name>` | Create new HTTP project |
-| `ironic new <name> --graphql` | Create new GraphQL project |
 | `ironic generate app <name>` | Add HTTP microservice to monorepo |
-| `ironic generate app <name> --grpc` | Add gRPC microservice |
-| `ironic generate app <name> --graphql` | Add GraphQL microservice |
 | `ironic generate resource <name>` | Generate CRUD module |
 | `ironic generate ready-resource auth` | Generate auth module |
 | `ironic start` | Run the server |

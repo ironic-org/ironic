@@ -19,26 +19,33 @@ description: TestApplication/TestModule builder APIs, fluent HTTP request builde
 For advanced scenarios, use the builder to assemble test apps with precise control:
 
 ```rust
-use ironic::{TestApplication, TestApplicationBuilder};
+use ironic::TestApplication;
 
-let app = TestApplication::builder()
-    .module::<AppModule>()                 // Register a module by type
-    .module::<AuthModule>()                // Add another module
-    .override_provider::<UserService>(mock_service)  // Swap a dependency
-    .override_provider::<CacheService>(mock_cache)   // Swap another
-    .build()                               // Finalize and start
+let app = TestApplication::builder::<AppModule>()      // root module
+    .override_value(FakeUserService::default())        // swap a provider (same concrete type)
+    .middleware(AuthenticationMiddleware::new(TestAuthenticator::default())) // global middleware
+    .build()                                           // compile, init, run bootstrap hooks
     .await
     .unwrap();
 
-app.shutdown().await.unwrap();
+let users = app.resolve::<UserService>().await.unwrap(); // reach into the container
+app.shutdown().await.unwrap();                           // run shutdown hooks
 ```
 
 | Method | Purpose |
 |--------|---------|
-| `.module::<T>()` | Register a module (call once per module) |
-| `.override_provider::<T>(val)` | Replace a provider of type `T` with `val` |
-| `.build()` | Finalize the container and start the application |
-| `.shutdown()` | Tear down the container gracefully |
+| `TestApplication::new::<M>()` | Build with no overrides |
+| `TestApplication::builder::<M>()` | Start a builder for root module `M` |
+| `.override_value(value)` | Replace the provider of `value`'s type with a singleton |
+| `.override_provider(definition)` | Replace a provider with a full `ProviderDefinition` |
+| `.override_factory::<T, _, _>(scope, deps, factory)` | Replace a provider with an async factory |
+| `.middleware(middleware)` | Register global middleware, same as `Application::builder().middleware(..)` |
+| `.build()` | Compile the module graph and start the application |
+| `app.resolve::<T>()` | Resolve a provider from the running application |
+| `app.shutdown()` | Run shutdown and destroy hooks |
+
+Use `.middleware(...)` to install the same authentication middleware your
+production app uses, so guards see real principals in tests.
 
 ## Request builder methods
 

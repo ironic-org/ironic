@@ -75,7 +75,7 @@ impl BuildInfo {
         }
     }
 
-    #[allow(clippy::vec_init_then_push)]
+    #[allow(clippy::vec_init_then_push, unused_mut)]
     fn active_features() -> Vec<String> {
         let mut f = Vec::new();
         #[cfg(feature = "auth")]
@@ -112,6 +112,16 @@ impl BuildInfo {
         f.push("security".to_string());
         #[cfg(feature = "hot-reload")]
         f.push("hot-reload".to_string());
+        #[cfg(feature = "api-keys")]
+        f.push("api-keys".to_string());
+        #[cfg(feature = "idempotency")]
+        f.push("idempotency".to_string());
+        #[cfg(feature = "jobs")]
+        f.push("jobs".to_string());
+        #[cfg(feature = "mailer")]
+        f.push("mailer".to_string());
+        #[cfg(feature = "storage")]
+        f.push("storage".to_string());
         f
     }
 }

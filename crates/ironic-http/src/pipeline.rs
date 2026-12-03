@@ -40,6 +40,16 @@ pub trait Middleware: Send + Sync + 'static {
 pub trait Guard: Send + Sync + 'static {
     /// Evaluates this guard.
     fn can_activate<'a>(&'a self, context: &'a mut RequestContext) -> GuardFuture<'a>;
+
+    /// Providers this guard resolves at request time.
+    ///
+    /// Module compilation checks that each one is visible to the controller's
+    /// module, so a missing registration fails at startup instead of on the
+    /// first request. [`Inject`](crate::Inject) reports its target here; most
+    /// guards keep the default (none).
+    fn dependencies(&self) -> Vec<crate::Dependency> {
+        Vec::new()
+    }
 }
 
 /// Wraps extraction and handler execution.
@@ -50,6 +60,12 @@ pub trait Interceptor: Send + Sync + 'static {
         context: &'a mut RequestContext,
         next: InterceptorNext<'a>,
     ) -> PipelineFuture<'a>;
+
+    /// Providers this interceptor resolves at request time. See
+    /// [`Guard::dependencies`].
+    fn dependencies(&self) -> Vec<crate::Dependency> {
+        Vec::new()
+    }
 }
 
 /// Transforms or validates one extracted handler parameter.
@@ -165,6 +181,21 @@ impl PipelineComponents {
     pub fn interceptor(mut self, interceptor: impl Interceptor) -> Self {
         self.interceptors.push(Arc::new(interceptor));
         self
+    }
+
+    /// Returns the providers that this scope's guards and interceptors
+    /// resolve at request time.
+    #[must_use]
+    pub fn dependencies(&self) -> Vec<crate::Dependency> {
+        self.guards
+            .iter()
+            .flat_map(|guard| guard.dependencies())
+            .chain(
+                self.interceptors
+                    .iter()
+                    .flat_map(|interceptor| interceptor.dependencies()),
+            )
+            .collect()
     }
 
     /// Registers an exception filter at this scope.

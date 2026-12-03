@@ -3,13 +3,21 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use crate::{
-    Guard, GuardDecision, GuardFuture, HttpError, Middleware, MiddlewareNext, PipelineFuture,
-    Request, RequestContext,
+    ExtractFuture, ExtractedValue, Guard, GuardDecision, GuardFuture, HttpError, Middleware,
+    MiddlewareNext, ParameterExtractor, PipelineFuture, Request, RequestContext,
+};
+
+pub use authorization::{
+    Access, AccessControl, AccessControlBuilder, AccessControlError, Authorize, Identity, Policy,
+    PolicyFuture, RequirePolicy, permission_matches,
 };
 
 /// The upstream Argon2 password-hashing API.
 pub use ::argon2 as password_driver;
 
+#[cfg(feature = "api-keys")]
+pub mod api_keys;
+mod authorization;
 #[cfg(feature = "jwt")]
 pub mod jwt;
 #[cfg(feature = "oauth")]
@@ -220,6 +228,84 @@ impl<P: Send + Sync + 'static> Guard for RequireAuthenticated<P> {
                 ))
             }
         })
+    }
+}
+
+/// Handler parameter that yields the authenticated principal of type `P`.
+///
+/// Rejects anonymous requests with `401 IRONIC_AUTH_REQUIRED`.
+///
+/// ```rust,ignore
+/// #[get("/me")]
+/// async fn me(&self, #[decorator(CurrentPrincipal<Identity>)] user: Identity) -> String {
+///     user.subject().to_owned()
+/// }
+/// ```
+pub struct CurrentPrincipal<P>(std::marker::PhantomData<fn() -> P>);
+
+impl<P> CurrentPrincipal<P> {
+    /// Creates the extractor.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(std::marker::PhantomData)
+    }
+}
+
+impl<P> Default for CurrentPrincipal<P> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<P: Clone + Send + Sync + 'static> ParameterExtractor for CurrentPrincipal<P> {
+    fn extract<'a>(&'a self, context: &'a mut RequestContext) -> ExtractFuture<'a> {
+        let principal = context
+            .extension::<AuthContext<P>>()
+            .and_then(AuthContext::principal)
+            .cloned();
+        Box::pin(async move {
+            principal
+                .map(|principal| Box::new(principal) as ExtractedValue)
+                .ok_or_else(|| {
+                    HttpError::unauthorized("IRONIC_AUTH_REQUIRED", "Authentication is required")
+                })
+        })
+    }
+
+    fn description(&self) -> &'static str {
+        "current principal"
+    }
+}
+
+/// Handler parameter that yields `Option<P>`: the principal, or `None` for
+/// anonymous requests.
+pub struct OptionalPrincipal<P>(std::marker::PhantomData<fn() -> P>);
+
+impl<P> OptionalPrincipal<P> {
+    /// Creates the extractor.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(std::marker::PhantomData)
+    }
+}
+
+impl<P> Default for OptionalPrincipal<P> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<P: Clone + Send + Sync + 'static> ParameterExtractor for OptionalPrincipal<P> {
+    fn extract<'a>(&'a self, context: &'a mut RequestContext) -> ExtractFuture<'a> {
+        let principal: Option<P> = context
+            .extension::<AuthContext<P>>()
+            .and_then(AuthContext::principal)
+            .cloned();
+        Box::pin(async move { Ok(Box::new(principal) as ExtractedValue) })
+    }
+
+    fn description(&self) -> &'static str {
+        "optional principal"
     }
 }
 

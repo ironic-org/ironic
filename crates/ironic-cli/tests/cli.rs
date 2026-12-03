@@ -4,9 +4,16 @@ use std::{fs, process::Command};
 
 use clap::Parser;
 use ironic::{
+    CliError,
     cli::{Cli, Command as CliCommand, Generator},
     generators::{
-        generate_controller, generate_module, generate_resource, generate_service, project,
+        GenerationReport, generate_controller, generate_decorator, generate_filter,
+        generate_gateway, generate_guard, generate_interceptor, generate_middleware,
+        generate_module, generate_pipe, generate_provider, generate_ready_resource,
+        generate_ready_resource_basic, generate_ready_resource_email,
+        generate_ready_resource_file_upload, generate_ready_resource_jwt,
+        generate_ready_resource_oauth, generate_repository, generate_resource, generate_service,
+        project,
     },
 };
 
@@ -157,34 +164,139 @@ fn unsafe_source_edits_produce_manual_instructions() {
     );
 }
 
-#[test]
-fn generated_project_builds_and_tests_offline() {
-    let temporary = tempfile::tempdir().unwrap();
+/// Every ironic feature the ready resources use. Each generated project is
+/// given all of them up front, so the projects build ironic identically and
+/// share one target directory instead of compiling it once per variant.
+const READY_RESOURCE_FEATURES: &str =
+    r#"features = ["jwt", "mailer-smtp", "oauth", "sessions", "storage"]"#;
+
+fn new_project(destination: &std::path::Path, name: &str) {
     let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let destination = temporary.path().join("sample-api");
-    project::create(&destination, "sample-api", Some(workspace)).unwrap();
+    project::create(destination, name, Some(workspace)).unwrap();
+    let manifest = destination.join("Cargo.toml");
+    let content = fs::read_to_string(&manifest).unwrap();
+    let content = content.replacen(" }\n", &format!(", {READY_RESOURCE_FEATURES} }}\n"), 1);
+    assert!(content.contains(READY_RESOURCE_FEATURES), "{content}");
+    fs::write(manifest, content).unwrap();
+}
 
-    let first = generate_resource(&destination, "products").unwrap();
-    let second = generate_resource(&destination, "products").unwrap();
-    assert!(!first.created.is_empty());
-    assert!(second.created.is_empty());
-    let app = fs::read_to_string(destination.join("src/app.rs")).unwrap();
-    assert_eq!(
-        app.matches("crate::modules::products::ProductsModule")
-            .count(),
-        1
-    );
-
+fn assert_cargo_passes(project: &std::path::Path, target: &std::path::Path, command: &[&str]) {
+    let (subcommand, rest) = command.split_first().unwrap();
     let status = Command::new("cargo")
-        .args(["test", "--manifest-path"])
-        .arg(destination.join("Cargo.toml"))
-        .env("CARGO_TARGET_DIR", temporary.path().join("target"))
+        .arg(subcommand)
+        .arg("--manifest-path")
+        .arg(project.join("Cargo.toml"))
+        .args(rest)
+        .env("CARGO_TARGET_DIR", target)
         .status()
         .unwrap();
     assert!(
         status.success(),
-        "generated project did not pass cargo test"
+        "`cargo {}` failed for {}",
+        command.join(" "),
+        project.display()
     );
+}
+
+/// Generates every component into fresh projects and checks that each
+/// passes `cargo test` and `cargo clippy -D warnings`.
+#[test]
+fn generated_projects_build_and_pass_their_tests() {
+    type Generate = fn(&std::path::Path, &str) -> Result<GenerationReport, CliError>;
+    type GenerateVariant = fn(&std::path::Path) -> Result<GenerationReport, CliError>;
+    let temporary = tempfile::tempdir().unwrap();
+    let target = temporary.path().join("target");
+
+    // One project with every basic generator plus the full auth module,
+    // email, and file uploads.
+    let destination = temporary.path().join("sample-api");
+    new_project(&destination, "sample-api");
+    let first = generate_resource(&destination, "products").unwrap();
+    let second = generate_resource(&destination, "products").unwrap();
+    assert!(!first.created.is_empty());
+    assert!(second.created.is_empty());
+    let generators: [(Generate, &str); 12] = [
+        (generate_module, "billing"),
+        (generate_controller, "billing"),
+        (generate_service, "billing"),
+        (generate_repository, "billing"),
+        (generate_decorator, "current_user"),
+        (generate_filter, "http_errors"),
+        (generate_gateway, "chat"),
+        (generate_guard, "admin"),
+        (generate_interceptor, "timing"),
+        (generate_middleware, "request_id"),
+        (generate_pipe, "trim"),
+        (generate_provider, "clock"),
+    ];
+    for (generate, name) in generators {
+        generate(&destination, name).unwrap();
+    }
+    generate_ready_resource(&destination, "auth").unwrap();
+    generate_ready_resource_email(&destination).unwrap();
+    generate_ready_resource_file_upload(&destination).unwrap();
+    // Regenerating is a no-op.
+    assert!(
+        generate_ready_resource_email(&destination)
+            .unwrap()
+            .created
+            .is_empty()
+    );
+
+    let app = fs::read_to_string(destination.join("src/app.rs")).unwrap();
+    for module in [
+        "products::ProductsModule",
+        "billing::BillingModule",
+        "auth::AuthModule",
+        "email::EmailModule",
+        "file_upload::FileUploadModule",
+    ] {
+        assert_eq!(app.matches(&format!("crate::modules::{module}")).count(), 1);
+    }
+    assert_cargo_passes(&destination, &target, &["test"]);
+    assert_cargo_passes(
+        &destination,
+        &target,
+        &["clippy", "--all-targets", "--", "-D", "warnings"],
+    );
+
+    // The other auth variants all live in `src/modules/auth`, so each gets
+    // its own project.
+    let variants: [(GenerateVariant, &str); 3] = [
+        (generate_ready_resource_basic, "auth-basic"),
+        (generate_ready_resource_jwt, "auth-jwt"),
+        (generate_ready_resource_oauth, "auth-oauth"),
+    ];
+    for (generate, name) in variants {
+        let destination = temporary.path().join(name);
+        new_project(&destination, name);
+        generate(&destination).unwrap();
+        assert_cargo_passes(&destination, &target, &["test"]);
+        assert_cargo_passes(
+            &destination,
+            &target,
+            &["clippy", "--all-targets", "--", "-D", "warnings"],
+        );
+    }
+}
+
+#[test]
+fn resource_is_http_even_when_the_manifest_mentions_grpc_or_graphql() {
+    let temporary = tempfile::tempdir().unwrap();
+    let destination = temporary.path().join("svc");
+    project::create(&destination, "svc", None).unwrap();
+    let manifest = destination.join("Cargo.toml");
+    let mut content = fs::read_to_string(&manifest).unwrap();
+    content.push_str("\n[features]\ngrpc = []\ngraphql = []\n");
+    fs::write(&manifest, content).unwrap();
+
+    generate_resource(&destination, "orders").unwrap();
+
+    let module = destination.join("src/modules/orders");
+    assert!(module.join("controller/orders_controller.rs").is_file());
+    assert!(!module.join("orders_grpc.rs").exists());
+    let source = fs::read_to_string(module.join("mod.rs")).unwrap();
+    assert!(!source.contains("tonic") && !source.contains("async_graphql"));
 }
 
 #[test]

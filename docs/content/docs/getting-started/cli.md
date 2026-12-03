@@ -20,7 +20,6 @@ description: Master the Ironic command-line tools — create, generate, run, tes
 | Command | What it does |
 |---------|-------------|
 | `ironic new <name>` | Create a new HTTP project |
-| `ironic new <name> --graphql` | Create a new GraphQL project |
 | `ironic new .` | Create project in the current directory |
 | `ironic start` | Run the server (`cargo run`) |
 | `ironic start -p <name>` | Run a specific app in a monorepo (`cargo run -p <name>`) |
@@ -34,129 +33,48 @@ description: Master the Ironic command-line tools — create, generate, run, tes
 | Command | Alias | Creates |
 |---------|-------|---------|
 | `ironic generate resource <name>` | `g res` | Full module with controller, service, DTOs, entity, and tests |
-| `ironic generate ready-resource auth` | `g rr auth` | Production-ready auth module (JWT, OAuth, RBAC) |
-| `ironic generate ready-resource file-upload` | `g rr file-upload` | File upload module (local, S3, R2 backends) |
-| `ironic generate ready-resource email` | `g rr email` | Email module (SMTP, SES, SendGrid, Mailgun) |
 | `ironic generate module <name>` | `g mo` | Module shell only |
 | `ironic generate controller <name>` | `g co` | Controller inside a module |
 | `ironic generate service <name>` | `g s` | Service inside a module |
-| `ironic generate decorator <name>` | `g d` | Custom parameter decorator |
+| `ironic generate repository <name>` | `g r` | Repository inside a module |
+| `ironic generate decorator <name>` | `g de` | Custom parameter decorator |
 | `ironic generate filter <name>` | `g f` | Exception filter |
-| `ironic generate guard <name>` | `g gu` | Auth guard |
+| `ironic generate gateway <name>` | `g ga` | WebSocket gateway |
+| `ironic generate guard <name>` | `g gu` | Guard |
+| `ironic generate interceptor <name>` | `g itc` | Interceptor |
 | `ironic generate middleware <name>` | `g mi` | Middleware |
 | `ironic generate pipe <name>` | `g pi` | Parameter pipe |
 | `ironic generate provider <name>` | `g pr` | Injectable provider |
-| `ironic generate app <name>` | `g a` | New HTTP microservice in the monorepo |
-| `ironic generate app <name> --grpc` | `g a --grpc` | New gRPC microservice with tonic + DI |
-| `ironic generate app <name> --graphql` | `g a --graphql` | New GraphQL microservice with async-graphql |
+| `ironic generate ready-resource <variant>` | `g rr` | Production-ready module (see below) |
+| `ironic generate app <name>` | `g a` | New HTTP app in the monorepo |
+| `ironic generate library <name>` | `g lib` | Reusable library crate in the monorepo |
+
+`generate resource` creates a working in-memory CRUD API (`GET`, `POST`,
+`PATCH`, `DELETE` on `/<name>` and `/<name>/:id`) with unit and integration
+tests; swap the repository for your database when you are ready.
+
+Generators register what they create: `pub mod` lines, `mod modules;` in
+`main.rs`, and the module in `AppModule`'s `imports`. Running a generator
+again is a no-op; it never overwrites a file you changed.
 
 ## Ready Resource Generators
 
-These generate production-ready modules with minimal setup. Run them from your project root.
+Complete, tested modules built on Ironic's own features. Run them from your
+project root:
 
-### Auth Module
+| Command | Module | Ironic features enabled |
+|---------|--------|-------------------------|
+| `ironic g rr auth` | Passwords, JWT, roles (RBAC), OAuth sign-in | `jwt`, `oauth`, `sessions` |
+| `ironic g rr auth-basic` | Passwords and cookie sessions | `sessions` |
+| `ironic g rr auth-jwt` | Passwords, JWT, roles | `jwt` |
+| `ironic g rr auth-oauth` | GitHub and Google sign-in (PKCE) | `oauth`, `sessions` |
+| `ironic g rr email` | Email via SMTP (logs in development), templates | `mailer-smtp` |
+| `ironic g rr file-upload` | File uploads on local disk | `storage` |
 
-```bash
-# Full auth (JWT + OAuth + passwords + sessions + RBAC)
-ironic generate ready-resource auth
-
-# Basic auth (passwords + sessions only)
-ironic generate ready-resource auth-basic
-
-# JWT only
-ironic generate ready-resource auth-jwt
-
-# OAuth only (Google, GitHub)
-ironic generate ready-resource auth-oauth
-```
-
-**Output** — creates `src/modules/auth/` with:
-```
-auth/
-├── mod.rs           # AuthModule (auto-registered)
-├── auth.controller.rs  # Login, register, refresh endpoints
-├── auth.service.rs  # Business logic
-├── password.service.rs # Password hashing (argon2)
-├── jwt.service.rs   # JWT token management (if applicable)
-├── guards/
-│   ├── mod.rs
-│   ├── auth.guard.rs    # JWT/session validation
-│   └── role.guard.rs    # RBAC authorization
-├── decorators/
-│   ├── mod.rs
-│   ├── current_user.rs  # Extract user from request
-│   └── roles.rs         # Role-based access
-├── dto/
-│   ├── mod.rs
-│   ├── register.dto.rs
-│   ├── login.dto.rs
-│   └── token.response.rs
-├── entities/
-│   ├── mod.rs
-│   └── user.rs
-├── services/
-│   └── mod.rs
-└── tests/
-    ├── mod.rs
-    ├── unit.rs
-    └── integration.rs
-```
-
-**Dependencies auto-added**: `argon2`, `jsonwebtoken`, `oauth2`, `getrandom`
-
-### File Upload Module
-
-```bash
-ironic generate ready-resource file-upload
-```
-
-**Output** — creates `src/modules/file-upload/` with:
-```
-file-upload/
-├── mod.rs
-├── file-upload.controller.rs  # Upload, list, delete endpoints
-├── file-upload.service.rs     # Storage logic
-├── adapters/
-│   ├── mod.rs
-│   ├── local.rs          # Local filesystem
-│   ├── s3.rs             # AWS S3
-│   ├── r2.rs             # Cloudflare R2
-│   ├── azure.rs          # Azure Blob
-│   └── gcs.rs            # Google Cloud Storage
-├── dto/
-│   └── upload.response.rs
-├── entities/
-│   └── uploaded-file.rs
-└── tests/
-```
-
-**Dependencies auto-added**: `uuid`
-
-### Email Module
-
-```bash
-ironic generate ready-resource email
-```
-
-**Output** — creates `src/modules/email/` with:
-```
-email/
-├── mod.rs
-├── email.controller.rs  # Send email endpoint
-├── email.service.rs     # Delivery logic
-├── processors/
-│   ├── mod.rs
-│   ├── smtp.rs          # SMTP delivery
-│   ├── ses.rs           # Amazon SES
-│   ├── sendgrid.rs      # SendGrid API
-│   ├── mailgun.rs       # Mailgun API
-│   └── log.rs           # Development logger
-├── dto/
-│   └── send-email.dto.rs
-├── entities/
-│   └── email-message.rs
-└── tests/
-```
+The generator adds the features to the `ironic` dependency in `Cargo.toml`,
+so `cargo test` passes right after generating. See
+[Ready Resources](/docs/getting-started/ready-resources) for what each one
+contains.
 
 ## Migration commands
 

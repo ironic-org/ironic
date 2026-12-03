@@ -9,6 +9,7 @@ mod exception_filter;
 mod extract;
 mod extractors;
 mod handler;
+mod inject;
 mod metadata;
 #[cfg(feature = "multipart")]
 mod multipart;
@@ -33,6 +34,7 @@ pub use extract::{
 };
 pub use extractors::{CookieParameter, Pagination, RawBody};
 pub use handler::{ErasedHandler, HandlerArguments, HandlerFuture, handler_fn};
+pub use inject::Inject;
 pub use metadata::{
     CacheKeyMetadata, CacheMetadata, CacheTtlMetadata, VersionMetadata, VersioningStrategy,
 };

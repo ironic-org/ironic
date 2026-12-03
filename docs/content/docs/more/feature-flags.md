@@ -5,7 +5,7 @@ description: Every feature flag in Ironic — what it enables, what it pulls in,
 
 # Feature Flag Reference
 
-Every feature flag in `Cargo.toml` (58 total), organized by category.
+Every feature flag in `Cargo.toml` (58 flags plus `default`), organized by category.
 
 ## Default
 | Flag | What it enables |
@@ -36,6 +36,10 @@ Every feature flag in `Cargo.toml` (58 total), organized by category.
 | `oauth` | OAuth2 helpers (code exchange, state validation) | `oauth2` |
 | `sessions` | Session management (in-memory + Redis stores) | `getrandom` |
 | `authentication` | Bundled: `auth`, `jwt`, `oauth`, `sessions` | All of the above |
+| `api-keys` | Hashed API keys: `ApiKeyAuthenticator`, `ApiKeyStore`, `generate_api_key` ([API Keys](/docs/data-auth/api-keys)) | `auth`, `sha2`, `getrandom` |
+
+`auth` also includes authorization: `Authorize`, `Access`, `AccessControl`,
+`Identity`, `RequirePolicy`, and `CurrentPrincipal` ([Authorization](/docs/data-auth/authorization)).
 
 ## Application Services
 | Flag | Enables |
@@ -47,6 +51,11 @@ Every feature flag in `Cargo.toml` (58 total), organized by category.
 | `sse` | Server-Sent Events (`SseRoute`, `SseConfig`, `EventBroadcaster`) |
 | `mcp` | Model Context Protocol server (`McpServer`, `McpRouter`, `McpTool`) |
 | `http-client` | Injectable HTTP client (`HttpClientService`, `RetryClient`, `CircuitBreakerClient`) |
+| `idempotency` | `IdempotencyInterceptor` for safe retries of POST/PATCH ([Idempotency Keys](/docs/http-api/idempotency)); enables `cache` |
+| `jobs` | In-process `JobQueue` with retries, delays, timeouts, dead letters ([Background Jobs](/docs/modules/background-jobs)) |
+| `mailer` | `Mailer` trait, `Email` builder, `InMemoryMailer`, `LogMailer` ([Email](/docs/modules/mailer)) |
+| `mailer-smtp` | `SmtpMailer` over SMTP with rustls (`lettre`); enables `mailer` |
+| `storage` | `Storage` trait, `LocalStorage`, `InMemoryStorage` ([File Storage](/docs/modules/storage)) |
 | `application-services` | Bundled: `cache`, `scheduling`, `events`, `realtime` |
 
 ## Transport

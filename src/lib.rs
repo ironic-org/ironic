@@ -31,6 +31,8 @@ mod config_impl;
 mod core;
 #[path = "../crates/ironic-di/src/lib.rs"]
 mod di;
+#[cfg(feature = "idempotency")]
+mod idempotency;
 #[cfg(feature = "metrics")]
 #[path = "../crates/ironic-metrics/src/lib.rs"]
 pub mod metrics;
@@ -70,7 +72,10 @@ pub mod security;
     feature = "events",
     feature = "realtime",
     feature = "sse",
-    feature = "http-client"
+    feature = "http-client",
+    feature = "jobs",
+    feature = "mailer",
+    feature = "storage"
 ))]
 #[path = "../crates/ironic-services/src/lib.rs"]
 pub mod services;
@@ -118,6 +123,9 @@ pub use testing::*;
     any(feature = "redis", feature = "application-services")
 ))]
 pub use cache_interceptor::CacheInterceptor;
+
+#[cfg(feature = "idempotency")]
+pub use idempotency::{IDEMPOTENT_REPLAYED_HEADER, IdempotencyConfig, IdempotencyInterceptor};
 
 #[path = "feature_gate.rs"]
 mod feature_gate;
@@ -267,6 +275,17 @@ pub mod prelude {
     ))]
     pub use crate::cache_interceptor::CacheInterceptor;
 
+    #[cfg(feature = "api-keys")]
+    pub use crate::auth::api_keys::{
+        ApiKeyAuthenticator, ApiKeyPrincipal, ApiKeyRecord, ApiKeyStore, InMemoryApiKeyStore,
+        generate_api_key,
+    };
+    #[cfg(feature = "auth")]
+    pub use crate::auth::{
+        Access, AccessControl, AuthContext, AuthenticationMiddleware, Authorizable, Authorize,
+        CurrentPrincipal, Identity, OptionalPrincipal, Principal, RequireAccess,
+        RequireAuthenticated, RequirePolicy,
+    };
     #[cfg(feature = "events")]
     pub use crate::event;
     #[cfg(feature = "logging")]
@@ -277,15 +296,23 @@ pub mod prelude {
     pub use crate::mcp_tool;
     #[cfg(all(feature = "cache", feature = "redis"))]
     pub use crate::services::cache::RedisCache;
+    #[cfg(feature = "jobs")]
+    pub use crate::services::jobs::{
+        Job, JobContext, JobError, JobOptions, JobQueue, JobQueueConfig,
+    };
+    #[cfg(feature = "mailer")]
+    pub use crate::services::mailer::{Email, InMemoryMailer, Mailer};
     #[cfg(feature = "sse")]
     pub use crate::services::sse::{SseConfig, SseError, SseRoute};
+    #[cfg(feature = "storage")]
+    pub use crate::services::storage::{InMemoryStorage, LocalStorage, Storage};
     pub use crate::{
         AfterShutdown, AppError, AppResult, Application, AsyncModuleInit, AxumAdapter,
         BeforeShutdown, BuildInfo, CacheKeyMetadata, CacheMetadata, CacheTtlMetadata,
         CompiledHttpApplication, ConfigurationError, ConfigurationLoader, ControllerDefinition,
         Dependency, ExceptionExt, ExceptionFilter, FeatureGateGuard, FeatureToggle, FilterContext,
         FormBody, ForwardRef, Guard, GuardDecision, GuardFuture, HeaderParameter, HealthModule,
-        HealthStatus, HttpError, HttpMethod, HttpPlatformAdapter, HttpPlatformApplication,
+        HealthStatus, HttpError, HttpMethod, HttpPlatformAdapter, HttpPlatformApplication, Inject,
         Injectable, Interceptor, InterceptorNext, Json, JsonBody, LazyModule, LifecycleDefinition,
         Merge, Middleware, Module, ModuleDefinition, ModuleRef, OnApplicationBootstrap,
         OnApplicationShutdown, OnError, OnGuardDenied, OnModuleConfigure, OnModuleDestroy,
@@ -302,6 +329,8 @@ pub mod prelude {
     };
     #[cfg(feature = "serialization")]
     pub use crate::{FieldRule, FieldRules, SerializeInterceptor, set_current_roles};
+    #[cfg(feature = "idempotency")]
+    pub use crate::{IdempotencyConfig, IdempotencyInterceptor};
     #[cfg(feature = "mcp")]
     pub use crate::{McpConfig, McpRouter, McpServer, McpTool};
     #[cfg(feature = "multipart")]

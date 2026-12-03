@@ -1,14 +1,19 @@
+// Templates use `r#"..."#` uniformly, whether or not they contain quotes.
+#![allow(clippy::needless_raw_string_hashes)]
+
 use super::naming::Names;
 
 pub(crate) fn module(pascal: &str) -> String {
     format!(
-        "use ironic::prelude::*;\n\npub mod controller;\npub mod repositories;\npub mod services;\npub mod dto;\npub mod entities;\n\n#[cfg(test)]\nmod tests;\n\n#[derive(Module)]\n#[module()]\npub struct {pascal}Module;\n"
+        // Only the module itself: each component generator adds its own
+        // `pub mod ...;` line, so the shell never names files that do not exist.
+        "use ironic::prelude::*;\n\n#[derive(Module)]\n#[module()]\npub struct {pascal}Module;\n"
     )
 }
 
 pub(crate) fn service(names: &Names) -> String {
     format!(
-        "use ironic::prelude::*;\n\n#[derive(Injectable)]\npub struct {0}Service;\n\nimpl {0}Service {{\n    #[must_use]\n    pub const fn name(&self) -> &'static str {{\n        \"{1}\"\n    }}\n}}\n",
+        "use ironic::prelude::*;\n\n/// Business logic for {1}. Add methods here.\n#[derive(Injectable)]\npub struct {0}Service;\n",
         names.pascal, names.kebab
     )
 }
@@ -34,15 +39,67 @@ pub(crate) fn resource_module(names: &Names) -> String {
 }
 
 pub(crate) fn resource_controller(names: &Names) -> String {
-    format!(
-        "use std::sync::Arc;\n\nuse ironic::prelude::*;\n\nuse super::super::services::{}Service;\n\n#[controller(\"/{}\")]\n#[derive(Injectable)]\npub struct {}Controller {{\n    service: Arc<{}Service>,\n}}\n\n#[routes]\nimpl {}Controller {{\n    #[get(\"/\")]\n    #[api(summary = \"List all {}\", tag = \"{}\")]\n    #[resp(200, \"OK\")]\n    async fn list(&self) -> Result<String, HttpError> {{\n        Ok(self.service.name().to_owned())\n    }}\n}}\n",
-        names.pascal,
-        names.kebab,
-        names.pascal,
-        names.pascal,
-        names.pascal,
-        names.kebab,
-        names.pascal
+    fill(
+        r#"use std::sync::Arc;
+
+use ironic::prelude::*;
+use ironic::{HttpStatus, Response};
+
+use super::super::dto::{Create__P__Dto, Update__P__Dto};
+use super::super::entities::__P__;
+use super::super::services::__P__Service;
+
+#[controller("/__kebab__")]
+#[derive(Injectable)]
+pub struct __P__Controller {
+    service: Arc<__P__Service>,
+}
+
+#[routes]
+impl __P__Controller {
+    #[get("/")]
+    #[api(summary = "List all __kebab__", tag = "__P__")]
+    #[resp(200, "OK")]
+    async fn list(&self) -> Result<Json<Vec<__P__>>, HttpError> {
+        Ok(Json(self.service.list()))
+    }
+
+    #[get("/:id")]
+    #[api(summary = "Get one of __kebab__", tag = "__P__")]
+    #[resp(200, "OK")]
+    async fn get(&self, #[param] id: u64) -> Result<Json<__P__>, HttpError> {
+        self.service.get(id).map(Json)
+    }
+
+    #[post("/")]
+    #[api(summary = "Create one of __kebab__", tag = "__P__")]
+    #[resp(201, "Created")]
+    async fn create(&self, #[body] input: Create__P__Dto) -> Result<Response, HttpError> {
+        let created = self.service.create(input)?;
+        Response::json(HttpStatus::CREATED, &created)
+    }
+
+    #[patch("/:id")]
+    #[api(summary = "Update one of __kebab__", tag = "__P__")]
+    #[resp(200, "OK")]
+    async fn update(
+        &self,
+        #[param] id: u64,
+        #[body] input: Update__P__Dto,
+    ) -> Result<Json<__P__>, HttpError> {
+        self.service.update(id, input).map(Json)
+    }
+
+    #[delete("/:id")]
+    #[api(summary = "Delete one of __kebab__", tag = "__P__")]
+    #[resp(204, "No Content")]
+    async fn remove(&self, #[param] id: u64) -> Result<Response, HttpError> {
+        self.service.remove(id)?;
+        Ok(Response::empty(HttpStatus::NO_CONTENT))
+    }
+}
+"#,
+        names,
     )
 }
 
@@ -75,23 +132,48 @@ pub(crate) fn entities_mod(names: &Names) -> String {
 }
 
 pub(crate) fn create_dto(names: &Names) -> String {
-    format!(
-        "use ironic::serde::{{Deserialize, Serialize}};\n\n#[derive(Debug, Clone, Serialize, Deserialize)]\npub struct Create{0}Dto {{\n    pub name: String,\n}}\n",
-        names.pascal
+    fill(
+        r#"use ironic::prelude::*;
+use ironic::serde::{Deserialize, Serialize};
+
+/// Body of `POST /__kebab__`.
+#[derive(Debug, Clone, Serialize, Deserialize, OpenApiSchema)]
+pub struct Create__P__Dto {
+    pub name: String,
+}
+"#,
+        names,
     )
 }
 
 pub(crate) fn update_dto(names: &Names) -> String {
-    format!(
-        "use ironic::serde::{{Deserialize, Serialize}};\n\n#[derive(Debug, Clone, Serialize, Deserialize)]\npub struct Update{0}Dto {{\n    pub name: Option<String>,\n}}\n",
-        names.pascal
+    fill(
+        r#"use ironic::prelude::*;
+use ironic::serde::{Deserialize, Serialize};
+
+/// Body of `PATCH /__kebab__/:id`; absent fields are left unchanged.
+#[derive(Debug, Clone, Serialize, Deserialize, OpenApiSchema)]
+pub struct Update__P__Dto {
+    pub name: Option<String>,
+}
+"#,
+        names,
     )
 }
 
 pub(crate) fn entity(names: &Names) -> String {
-    format!(
-        "use ironic::serde::{{Deserialize, Serialize}};\n\n#[derive(Debug, Clone, Serialize, Deserialize)]\npub struct {0} {{\n    pub id: String,\n    pub name: String,\n}}\n",
-        names.pascal
+    fill(
+        r#"use ironic::prelude::*;
+use ironic::serde::{Deserialize, Serialize};
+
+/// A stored record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, OpenApiSchema)]
+pub struct __P__ {
+    pub id: u64,
+    pub name: String,
+}
+"#,
+        names,
     )
 }
 
@@ -146,7 +228,7 @@ pub(crate) fn pipe(names: &Names) -> String {
 
 pub(crate) fn provider(names: &Names) -> String {
     format!(
-        "use ironic::prelude::*;\n\n#[derive(Injectable)]\npub struct {0}Provider;\n\nimpl {0}Provider {{\n    #[must_use]\n    pub const fn name(&self) -> &'static str {{\n        \"{1}\"\n    }}\n}}\n",
+        "use ironic::prelude::*;\n\n/// An injectable {1} provider. Add methods here.\n#[derive(Injectable)]\npub struct {0}Provider;\n",
         names.pascal, names.kebab
     )
 }
@@ -160,106 +242,154 @@ pub(crate) fn repository_mod(names: &Names) -> String {
 
 pub(crate) fn repository(names: &Names) -> String {
     format!(
-        "use ironic::prelude::*;\n\n#[derive(Injectable)]\npub struct {0}Repository;\n\nimpl {0}Repository {{\n    #[must_use]\n    pub const fn name(&self) -> &'static str {{\n        \"{1}\"\n    }}\n}}\n",
+        "use ironic::prelude::*;\n\n/// Data access for {1}. Add methods here.\n#[derive(Injectable)]\npub struct {0}Repository;\n",
         names.pascal, names.kebab
     )
 }
 
-pub(crate) fn resource_module_graphql(names: &Names) -> String {
-    let p = &names.pascal;
-    format!(
-        r"use ironic::prelude::*;
+pub(crate) fn resource_service(names: &Names) -> String {
+    fill(
+        r#"use std::sync::Arc;
 
-pub mod dto;
-pub mod entities;
-pub mod repositories;
-pub mod resolver;
-pub mod services;
-
-pub use repositories::{p}Repository;
-pub use services::{p}Service;
-pub use resolver::{p}Resolver;
-
-#[derive(Module)]
-#[module(
-    providers = [{p}Repository, {p}Service, {p}Resolver],
-)]
-pub struct {p}Module;
-",
-    )
-}
-
-pub(crate) fn resolver_mod(names: &Names) -> String {
-    let snake = &names.snake;
-    let pascal = &names.pascal;
-    format!("pub mod {snake}_resolver;\npub use {snake}_resolver::{pascal}Resolver;\n")
-}
-
-pub(crate) fn resolver(names: &Names) -> String {
-    let pascal = &names.pascal;
-    format!(
-        r"use std::sync::Arc;
 use ironic::prelude::*;
-use async_graphql::{{Object, Context, Result}};
-use super::services::{pascal}Service;
 
+use super::super::dto::{Create__P__Dto, Update__P__Dto};
+use super::super::entities::__P__;
+use super::super::repositories::__P__Repository;
+
+/// Business logic for __kebab__.
 #[derive(Injectable)]
-pub struct {pascal}Resolver {{
-    service: Arc<{pascal}Service>,
-}}
+pub struct __P__Service {
+    repository: Arc<__P__Repository>,
+}
 
-#[Object]
-impl {pascal}Resolver {{
-    async fn list(&self, _ctx: &Context<'_>) -> Result<Vec<String>> {{
-        Ok(self.service.list().await)
-    }}
-}}
-",
+impl __P__Service {
+    /// Returns every record.
+    #[must_use]
+    pub fn list(&self) -> Vec<__P__> {
+        self.repository.all()
+    }
+
+    /// Returns one record.
+    ///
+    /// # Errors
+    ///
+    /// `404 __CODE___NOT_FOUND` if there is no record with `id`.
+    pub fn get(&self, id: u64) -> Result<__P__, HttpError> {
+        self.repository.find(id).ok_or_else(not_found)
+    }
+
+    /// Creates a record.
+    ///
+    /// # Errors
+    ///
+    /// `400 __CODE___INVALID` if the name is blank.
+    pub fn create(&self, input: Create__P__Dto) -> Result<__P__, HttpError> {
+        Ok(self.repository.insert(valid_name(input.name)?))
+    }
+
+    /// Changes the fields present in `input`.
+    ///
+    /// # Errors
+    ///
+    /// `404 __CODE___NOT_FOUND` or `400 __CODE___INVALID`.
+    pub fn update(&self, id: u64, input: Update__P__Dto) -> Result<__P__, HttpError> {
+        let name = input.name.map(valid_name).transpose()?;
+        self.repository.update(id, name).ok_or_else(not_found)
+    }
+
+    /// Deletes a record.
+    ///
+    /// # Errors
+    ///
+    /// `404 __CODE___NOT_FOUND` if there is no record with `id`.
+    pub fn remove(&self, id: u64) -> Result<(), HttpError> {
+        if self.repository.delete(id) {
+            Ok(())
+        } else {
+            Err(not_found())
+        }
+    }
+}
+
+fn valid_name(name: String) -> Result<String, HttpError> {
+    let name = name.trim().to_owned();
+    if name.is_empty() {
+        Err(HttpError::bad_request("__CODE___INVALID", "name must not be blank"))
+    } else {
+        Ok(name)
+    }
+}
+
+fn not_found() -> HttpError {
+    HttpError::not_found("__CODE___NOT_FOUND", "__P__ not found")
+}
+"#,
+        names,
     )
 }
 
-pub(crate) fn resource_module_grpc(names: &Names) -> String {
-    let snake = &names.snake;
-    let pascal = &names.pascal;
-    format!(
-        r"use ironic::prelude::*;
+pub(crate) fn resource_repository(names: &Names) -> String {
+    fill(
+        r#"use std::sync::{PoisonError, RwLock};
 
-pub mod dto;
-pub mod entities;
-pub mod repositories;
-pub mod services;
+use super::super::entities::__P__;
 
-pub use repositories::{pascal}Repository;
-pub use services::{pascal}Service;
-
-pub mod {snake}_grpc;
-
-#[derive(Module)]
-#[module(
-    providers = [{pascal}Repository, {pascal}Service],
-)]
-pub struct {pascal}Module;
-",
-    )
+/// Stores __kebab__ in memory. Replace with your database.
+#[derive(Default)]
+pub struct __P__Repository {
+    rows: RwLock<Vec<__P__>>,
 }
 
-pub(crate) fn grpc_service(names: &Names) -> String {
-    format!(
-        r"use std::sync::Arc;
-use tonic::{{Request, Response, Status}};
-use super::services::{}Service;
+impl __P__Repository {
+    /// Registers the repository as a provider.
+    #[must_use]
+    pub fn provider_definition() -> ironic::ProviderDefinition {
+        ironic::ProviderDefinition::value(Self::default())
+    }
 
-pub struct {}GrpcService {{
-    service: Arc<{}Service>,
-}}
+    /// Returns every record, oldest first.
+    #[must_use]
+    pub fn all(&self) -> Vec<__P__> {
+        self.rows.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
 
-impl {}GrpcService {{
-    pub fn new(service: Arc<{}Service>) -> Self {{
-        Self {{ service }}
-    }}
-}}
-",
-        names.pascal, names.pascal, names.pascal, names.pascal, names.pascal
+    /// Finds a record by id.
+    #[must_use]
+    pub fn find(&self, id: u64) -> Option<__P__> {
+        let rows = self.rows.read().unwrap_or_else(PoisonError::into_inner);
+        rows.iter().find(|row| row.id == id).cloned()
+    }
+
+    /// Inserts a record and returns it with its new id.
+    pub fn insert(&self, name: String) -> __P__ {
+        let mut rows = self.rows.write().unwrap_or_else(PoisonError::into_inner);
+        let id = rows.iter().map(|row| row.id).max().unwrap_or(0) + 1;
+        let row = __P__ { id, name };
+        rows.push(row.clone());
+        row
+    }
+
+    /// Updates a record; `None` fields are left unchanged.
+    pub fn update(&self, id: u64, name: Option<String>) -> Option<__P__> {
+        let mut rows = self.rows.write().unwrap_or_else(PoisonError::into_inner);
+        let row = rows.iter_mut().find(|row| row.id == id)?;
+        if let Some(name) = name {
+            row.name = name;
+        }
+        Some(row.clone())
+    }
+
+    /// Deletes a record and returns whether it existed.
+    pub fn delete(&self, id: u64) -> bool {
+        let mut rows = self.rows.write().unwrap_or_else(PoisonError::into_inner);
+        let before = rows.len();
+        rows.retain(|row| row.id != id);
+        rows.len() != before
+    }
+}
+"#,
+        names,
     )
 }
 
@@ -269,15 +399,107 @@ pub(crate) fn test_mod(_names: &Names) -> String {
 }
 
 pub(crate) fn test_unit(names: &Names) -> String {
-    format!(
-        "//! Unit tests for `{0}Service` — verifies business logic without HTTP overhead.\n\nuse super::super::*;\n\n#[test]\nfn service_has_the_correct_name() {{\n    let svc = {0}Service;\n    assert_eq!(svc.name(), \"{1}\");\n}}\n\n#[test]\nfn service_is_injectable() {{\n    let _def = {0}Service::provider_definition();\n}}\n",
-        names.pascal, names.kebab
+    fill(
+        r#"//! Unit tests for `__P__Repository` — storage logic without HTTP.
+
+use super::super::*;
+
+#[test]
+fn inserts_finds_updates_and_deletes() {
+    let repository = __P__Repository::default();
+    let created = repository.insert("first".to_owned());
+    assert_eq!(created.id, 1);
+    assert_eq!(repository.find(1), Some(created));
+
+    let updated = repository.update(1, Some("renamed".to_owned())).unwrap();
+    assert_eq!(updated.name, "renamed");
+    assert!(repository.update(99, None).is_none());
+
+    assert!(repository.delete(1));
+    assert!(!repository.delete(1));
+    assert!(repository.all().is_empty());
+}
+"#,
+        names,
     )
 }
 
 pub(crate) fn test_integration(names: &Names) -> String {
-    format!(
-        "//! Integration tests for `{0}` — full HTTP request/response cycles.\n//! Run with `cargo test`.\n\nuse ironic::{{HttpStatus, TestApplication}};\n\nuse super::super::*;\n\nasync fn app() -> TestApplication {{\n    TestApplication::new::<{0}Module>()\n        .await\n        .expect(\"test application must initialise\")\n}}\n\n#[ironic::test]\nasync fn list_endpoint_returns_empty_when_no_data() {{\n    let app = app().await;\n    let response = app.get(\"/{1}\").send().await;\n    assert_eq!(response.status(), HttpStatus::OK);\n    app.shutdown().await.unwrap();\n}}\n\n#[ironic::test]\nasync fn get_endpoint_returns_not_found_for_missing_id() {{\n    let app = app().await;\n    app.get(\"/{1}/999\")\n        .send()\n        .await\n        .assert_status(404);\n    app.shutdown().await.unwrap();\n}}\n",
-        names.pascal, names.kebab
+    fill(
+        r#"//! Integration tests for `__P__` — full HTTP request/response cycles.
+//! Run with `cargo test`.
+
+use ironic::TestApplication;
+
+use super::super::*;
+use super::super::dto::{Create__P__Dto, Update__P__Dto};
+use super::super::entities::__P__;
+
+async fn app() -> TestApplication {
+    TestApplication::new::<__P__Module>()
+        .await
+        .expect("test application must initialise")
+}
+
+#[ironic::test]
+async fn create_read_update_delete() {
+    let app = app().await;
+    app.get("/__kebab__").send().await.assert_json(&Vec::<__P__>::new());
+
+    let created = app
+        .post("/__kebab__")
+        .json(&Create__P__Dto { name: "first".to_owned() })
+        .send()
+        .await;
+    created.assert_status(201);
+    let created: __P__ = created.json().unwrap();
+
+    app.get(format!("/__kebab__/{}", created.id))
+        .send()
+        .await
+        .assert_json(&created);
+
+    let updated = app
+        .patch(format!("/__kebab__/{}", created.id))
+        .json(&Update__P__Dto { name: Some("renamed".to_owned()) })
+        .send()
+        .await;
+    updated.assert_status(200);
+    assert_eq!(updated.json::<__P__>().unwrap().name, "renamed");
+
+    app.delete(format!("/__kebab__/{}", created.id))
+        .send()
+        .await
+        .assert_status(204);
+    app.get(format!("/__kebab__/{}", created.id))
+        .send()
+        .await
+        .assert_error("__CODE___NOT_FOUND");
+    app.shutdown().await.unwrap();
+}
+
+#[ironic::test]
+async fn rejects_blank_names_and_missing_ids() {
+    let app = app().await;
+    app.post("/__kebab__")
+        .json(&Create__P__Dto { name: "  ".to_owned() })
+        .send()
+        .await
+        .assert_error("__CODE___INVALID");
+    app.get("/__kebab__/999").send().await.assert_status(404);
+    app.delete("/__kebab__/999").send().await.assert_status(404);
+    app.shutdown().await.unwrap();
+}
+"#,
+        names,
     )
+}
+
+/// Substitutes `__P__` (`PascalCase`), `__kebab__`, and `__CODE__`
+/// (`SCREAMING_SNAKE`, for error codes) in a resource template.
+fn fill(template: &str, names: &Names) -> String {
+    template
+        .replace("__P__", &names.pascal)
+        .replace("__kebab__", &names.kebab)
+        .replace("__CODE__", &names.snake.to_uppercase())
 }

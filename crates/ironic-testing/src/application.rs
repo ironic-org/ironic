@@ -2,7 +2,7 @@ use std::{convert::Infallible, future::Future, net::SocketAddr, sync::Arc};
 
 use ironic_core::{Application, ApplicationError, Module};
 use ironic_di::{Dependency, ProviderDefinition, ResolveError, Scope};
-use ironic_http::{CompiledHttpApplication, HttpMethod};
+use ironic_http::{CompiledHttpApplication, HttpMethod, Middleware};
 use ironic_platform::{
     HttpPlatformAdapter, HttpPlatformApplication, PlatformFuture, Shutdown, ShutdownSignal,
 };
@@ -13,7 +13,10 @@ use crate::TestRequestBuilder;
 pub struct TestApplicationBuilder {
     root: ironic_core::ModuleDefinition,
     overrides: Vec<ProviderDefinition>,
+    middlewares: Vec<Box<dyn FnOnce(ApplicationBuilderStage) -> ApplicationBuilderStage + Send>>,
 }
+
+type ApplicationBuilderStage = ironic_core::ApplicationBuilder<ironic_core::MissingPlatform>;
 
 impl TestApplicationBuilder {
     /// Replaces a provider with a complete definition using the same concrete key.
@@ -48,6 +51,17 @@ impl TestApplicationBuilder {
         self
     }
 
+    /// Registers global middleware, exactly like `Application::builder().middleware(...)`.
+    ///
+    /// Use it to run the same authentication or tracing middleware your
+    /// production application installs.
+    #[must_use]
+    pub fn middleware(mut self, middleware: impl Middleware) -> Self {
+        self.middlewares
+            .push(Box::new(move |builder| builder.middleware(middleware)));
+        self
+    }
+
     /// Compiles and initializes the in-process test application.
     ///
     /// # Errors
@@ -55,9 +69,11 @@ impl TestApplicationBuilder {
     /// Returns [`ApplicationError`] when the graph, overrides, eager providers, routes, or
     /// lifecycle hooks fail.
     pub async fn build(self) -> Result<TestApplication, ApplicationError> {
-        let mut builder = Application::builder()
-            .module(self.root)
-            .platform(InProcessAdapter);
+        let mut stage = Application::builder().module(self.root);
+        for add in self.middlewares {
+            stage = add(stage);
+        }
+        let mut builder = stage.platform(InProcessAdapter);
         for provider in self.overrides {
             builder = builder.override_provider(provider);
         }
@@ -88,6 +104,7 @@ impl TestApplication {
         TestApplicationBuilder {
             root: M::definition(),
             overrides: Vec::new(),
+            middlewares: Vec::new(),
         }
     }
 

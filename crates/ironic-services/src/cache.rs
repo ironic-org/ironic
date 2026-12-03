@@ -45,12 +45,57 @@ pub trait Cache: Send + Sync + 'static {
     fn clear(&self) -> CacheFuture<'_, ()>;
     /// Removes all entries whose key starts with given prefix.
     fn remove_by_prefix<'a>(&'a self, prefix: &'a str) -> CacheFuture<'a, usize>;
+
+    /// Stores a value only when no live value exists for `key`, and returns
+    /// whether it was stored.
+    ///
+    /// The default implementation is a separate `get` then `set`, which is not
+    /// atomic. Backends that can do it atomically (both built-in backends do)
+    /// should override it, because locks and idempotency keys rely on it.
+    fn set_if_absent<'a>(
+        &'a self,
+        key: &'a str,
+        value: Vec<u8>,
+        ttl: Option<Duration>,
+    ) -> CacheFuture<'a, bool> {
+        Box::pin(async move {
+            if self.get(key).await?.is_some() {
+                return Ok(false);
+            }
+            self.set(key, value, ttl).await?;
+            Ok(true)
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
 struct Entry {
     value: Vec<u8>,
     expires_at: Option<Instant>,
+}
+
+fn insert_bounded(
+    entries: &mut HashMap<String, Entry>,
+    capacity: usize,
+    key: &str,
+    value: Vec<u8>,
+    ttl: Option<Duration>,
+) {
+    let now = Instant::now();
+    entries.retain(|_, entry| entry.expires_at.is_none_or(|expiry| expiry > now));
+    if entries.len() >= capacity
+        && !entries.contains_key(key)
+        && let Some(evicted) = entries.keys().next().cloned()
+    {
+        entries.remove(&evicted);
+    }
+    entries.insert(
+        key.to_owned(),
+        Entry {
+            value,
+            expires_at: ttl.map(|duration| now + duration),
+        },
+    );
 }
 
 /// A cloneable process-local cache with a maximum entry count.
@@ -130,23 +175,30 @@ impl Cache for InMemoryCache {
         ttl: Option<Duration>,
     ) -> CacheFuture<'a, ()> {
         Box::pin(async move {
-            let now = Instant::now();
             let mut entries = self.entries.write().await;
-            entries.retain(|_, entry| entry.expires_at.is_none_or(|expiry| expiry > now));
-            if entries.len() >= self.capacity
-                && !entries.contains_key(key)
-                && let Some(evicted) = entries.keys().next().cloned()
-            {
-                entries.remove(&evicted);
-            }
-            entries.insert(
-                key.to_owned(),
-                Entry {
-                    value,
-                    expires_at: ttl.map(|duration| now + duration),
-                },
-            );
+            insert_bounded(&mut entries, self.capacity, key, value, ttl);
             Ok(())
+        })
+    }
+
+    fn set_if_absent<'a>(
+        &'a self,
+        key: &'a str,
+        value: Vec<u8>,
+        ttl: Option<Duration>,
+    ) -> CacheFuture<'a, bool> {
+        Box::pin(async move {
+            let mut entries = self.entries.write().await;
+            let live = entries.get(key).is_some_and(|entry| {
+                entry
+                    .expires_at
+                    .is_none_or(|expiry| expiry > Instant::now())
+            });
+            if live {
+                return Ok(false);
+            }
+            insert_bounded(&mut entries, self.capacity, key, value, ttl);
+            Ok(true)
         })
     }
 
@@ -251,7 +303,11 @@ impl Cache for RedisCache {
             use ::redis::AsyncCommands;
             let mut conn = self.client.clone();
             if let Some(duration) = ttl {
-                conn.set_ex(&full_key, value, duration.as_secs())
+                // Milliseconds, so sub-second TTLs do not round down to 0 (an error in Redis).
+                let millis = u64::try_from(duration.as_millis())
+                    .unwrap_or(u64::MAX)
+                    .max(1);
+                conn.pset_ex(&full_key, value, millis)
                     .await
                     .map_err(|e| CacheError::Backend(e.to_string()))
             } else {
@@ -259,6 +315,31 @@ impl Cache for RedisCache {
                     .await
                     .map_err(|e| CacheError::Backend(e.to_string()))
             }
+        })
+    }
+
+    fn set_if_absent<'a>(
+        &'a self,
+        key: &'a str,
+        value: Vec<u8>,
+        ttl: Option<std::time::Duration>,
+    ) -> CacheFuture<'a, bool> {
+        let full_key = self.prefixed(key);
+        Box::pin(async move {
+            let mut conn = self.client.clone();
+            let mut command = ::redis::cmd("SET");
+            command.arg(&full_key).arg(value).arg("NX");
+            if let Some(duration) = ttl {
+                let millis = u64::try_from(duration.as_millis())
+                    .unwrap_or(u64::MAX)
+                    .max(1);
+                command.arg("PX").arg(millis);
+            }
+            let stored: Option<String> = command
+                .query_async(&mut conn)
+                .await
+                .map_err(|e| CacheError::Backend(e.to_string()))?;
+            Ok(stored.is_some())
         })
     }
 

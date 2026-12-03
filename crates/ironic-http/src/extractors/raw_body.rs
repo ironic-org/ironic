@@ -10,8 +10,16 @@ use crate::{ExtractFuture, ExtractedValue, ParameterExtractor, RequestContext};
 ///     format!("received {} bytes", body.len())
 /// }
 /// ```
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct RawBody;
+
+impl RawBody {
+    /// Creates the extractor (also usable as `#[decorator(RawBody)]`).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self
+    }
+}
 
 impl ParameterExtractor for RawBody {
     fn extract<'a>(&'a self, context: &'a mut RequestContext) -> ExtractFuture<'a> {

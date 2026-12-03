@@ -394,6 +394,22 @@ impl ControllerDefinition {
         self.provider.dependencies()
     }
 
+    /// Returns providers that the controller's and its routes' guards and
+    /// interceptors resolve at request time (for example through
+    /// [`Inject`](crate::Inject)). Module compilation validates them.
+    #[must_use]
+    pub fn pipeline_dependencies(&self) -> Vec<Dependency> {
+        self.pipeline
+            .dependencies()
+            .into_iter()
+            .chain(
+                self.routes
+                    .iter()
+                    .flat_map(|route| route.pipeline.dependencies()),
+            )
+            .collect()
+    }
+
     /// Returns controller-relative route definitions.
     #[must_use]
     pub fn routes(&self) -> &[RouteDefinition] {

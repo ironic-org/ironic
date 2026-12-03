@@ -132,6 +132,48 @@ impl RequestContext {
         self.extensions.get::<T>()
     }
 
+    /// Resolves provider `T` from this request's dependency scope.
+    ///
+    /// Works in middleware, guards, interceptors, extractors, and pipes. The
+    /// returned future does not borrow the context. Request-scoped providers
+    /// are shared with the controller handling this request.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `500 IRONIC_DI_RESOLUTION_FAILED` when `T` is not
+    /// registered or cannot be built; the detailed cause is logged, not sent
+    /// to the client.
+    ///
+    /// ```rust,ignore
+    /// let repo = context.resolve::<PostsRepository>().await?;
+    /// ```
+    pub fn resolve<T: Send + Sync + 'static>(
+        &self,
+    ) -> impl std::future::Future<Output = Result<std::sync::Arc<T>, crate::HttpError>> + Send + 'static
+    {
+        let scope = self.extension::<crate::RequestScope>().cloned();
+        async move {
+            let Some(scope) = scope else {
+                return Err(crate::HttpError::internal(
+                    "IRONIC_HTTP_REQUEST_SCOPE_MISSING",
+                    "Request dependency scope was not initialized",
+                ));
+            };
+            scope.resolve::<T>().await.map_err(|error| {
+                tracing::error!(
+                    target: "ironic::di",
+                    provider = std::any::type_name::<T>(),
+                    %error,
+                    "request-time dependency resolution failed"
+                );
+                crate::HttpError::internal(
+                    "IRONIC_DI_RESOLUTION_FAILED",
+                    "A request dependency could not be resolved",
+                )
+            })
+        }
+    }
+
     /// Returns the client's preferred content type from the `Accept` header.
     ///
     /// Parses the header and returns the highest-weighted MIME type, or `None`

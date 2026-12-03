@@ -97,6 +97,50 @@ mod tests {
 }
 ```
 
+## Tests against real Redis and SMTP
+
+`tests/service_integrations.rs` checks the parts that in-memory fakes cannot:
+atomic Redis locks, idempotency shared by two application instances through
+Redis, and real SMTP delivery (multipart bodies, Cc, Bcc not leaked in headers)
+through [Mailpit](https://mailpit.axllent.org/). They are `#[ignore]`d, so a
+plain `cargo test` does not need these services.
+
+Run them locally with Docker:
+
+```sh
+./scripts/test-services.sh test   # start Redis + Mailpit, run the tests, remove the containers
+```
+
+Or keep the services running while you iterate:
+
+```sh
+eval "$(./scripts/test-services.sh up)"
+cargo test --test service-integrations --features idempotency,redis,mailer-smtp -- --ignored
+./scripts/test-services.sh down
+```
+
+In GitHub Actions, use service containers and set the same variables:
+
+```yaml
+  services-tests:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:8-alpine
+        ports: ["6379:6379"]
+      mailpit:
+        image: axllent/mailpit:latest
+        ports: ["1025:1025", "8025:8025"]
+    env:
+      IRONIC_TEST_REDIS_URL: redis://127.0.0.1:6379/
+      IRONIC_TEST_SMTP_PORT: "1025"
+      IRONIC_TEST_MAILPIT_URL: http://127.0.0.1:8025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --test service-integrations --features idempotency,redis,mailer-smtp -- --ignored --test-threads=1
+```
+
 ## Test hygiene
 
 - Wrap every test module in `#[cfg(test)] mod tests { ... }` so it doesn't compile in release builds

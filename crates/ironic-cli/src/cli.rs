@@ -172,7 +172,7 @@ pub enum Generator {
     /// Generates an injectable provider.
     #[command(alias = "pr")]
     Provider(NameArgs),
-    /// Generates a production-ready module with authentication and authorization.
+    /// Generates a production-ready module (auth, email, or file upload).
     #[command(alias = "rr")]
     ReadyResource(ReadyResourceArgs),
     /// Generates a new HTTP app in the monorepo.
@@ -186,17 +186,17 @@ pub enum Generator {
 /// Ready-resource variant selection.
 #[derive(Debug, Subcommand)]
 pub enum ReadyResourceVariant {
-    /// Full authentication: passwords, JWT, OAuth, sessions, RBAC.
+    /// Full authentication: passwords, JWT, roles (RBAC), and `OAuth` sign-in.
     Auth,
-    /// Password hashing and sessions only.
+    /// Passwords and server-side sessions (cookies).
     AuthBasic,
-    /// JWT token management only.
+    /// Passwords, JWT access tokens, and roles.
     AuthJwt,
-    /// `OAuth2` social login with Google and GitHub.
+    /// `OAuth` sign-in with GitHub and Google (PKCE).
     AuthOauth,
-    /// File upload with local, `S3`, `R2`, `Azure`, and `GCS` backends.
+    /// File uploads on local disk, behind the pluggable `Storage` trait.
     FileUpload,
-    /// Email delivery with `SMTP`, `SES`, `SendGrid`, `Mailgun`, and development log.
+    /// Email through SMTP (or a logging mailer in development), with templates.
     Email,
 }
 

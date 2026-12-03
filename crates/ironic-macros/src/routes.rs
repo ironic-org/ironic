@@ -40,6 +40,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
     }
     let self_ty = item.self_ty.clone();
     let mut definitions = Vec::new();
+    let mut uses_openapi = false;
 
     for impl_item in &mut item.items {
         let ImplItem::Fn(method) = impl_item else {
@@ -48,8 +49,18 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
         let Some((http_method, path)) = take_http_method(&mut method.attrs)? else {
             continue;
         };
-        definitions.push(expand_method(&self_ty, method, &http_method, &path)?);
+        let (definition, has_openapi) = expand_method(&self_ty, method, &http_method, &path)?;
+        uses_openapi |= has_openapi;
+        definitions.push(definition);
     }
+
+    // Only import the OpenAPI extension when a route uses it, so controllers
+    // without `#[api]`/`#[resp]` compile when the `openapi` feature is off.
+    let openapi_import = uses_openapi.then(|| {
+        quote!(
+            use ::ironic::OpenApiRouteExt;
+        )
+    });
 
     Ok(quote! {
         #item
@@ -57,7 +68,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
         impl #self_ty {
             #[doc(hidden)]
             pub fn route_definitions() -> ::std::vec::Vec<::ironic::RouteDefinition> {
-                use ::ironic::OpenApiRouteExt;
+                #openapi_import
                 ::std::vec![#(#definitions),*]
             }
         }
@@ -314,7 +325,7 @@ fn expand_method(
     method: &mut ImplItemFn,
     http_method: &syn::Ident,
     path: &LitStr,
-) -> syn::Result<TokenStream> {
+) -> syn::Result<(TokenStream, bool)> {
     if method.sig.asyncness.is_none() {
         return Err(syn::Error::new_spanned(
             method.sig.fn_token,
@@ -382,6 +393,7 @@ fn expand_method(
         quote! { .cache(::ironic::CacheMetadata::new(#ttl)) }
     });
     let openapi_call = generate_openapi_call(&openapi);
+    let has_openapi = openapi_call.is_some();
     let parameter_calls: Vec<TokenStream> = extractors
         .into_iter()
         .zip(parameter_pipes)
@@ -394,26 +406,29 @@ fn expand_method(
         })
         .collect();
 
-    Ok(quote! {
-        ::ironic::RouteDefinition::new(
-            ::ironic::HttpMethod::#http_method,
-            #path,
-            ::std::stringify!(#method_name),
-            ::ironic::handler_fn(
-                |controller: ::std::sync::Arc<#self_ty>, mut arguments| async move {
-                    #(#bindings)*
-                    controller.#method_name(#(#arguments),*).await
-                },
-            ),
-        )
-        .expect("the macro-validated route path is valid")
-        #(#parameter_calls)*
-        #(.guard(#guards))*
-        #(.interceptor(#interceptors))*
-        #(.middleware(#middlewares))*
-        #cache_call
-        #openapi_call
-    })
+    Ok((
+        quote! {
+            ::ironic::RouteDefinition::new(
+                ::ironic::HttpMethod::#http_method,
+                #path,
+                ::std::stringify!(#method_name),
+                ::ironic::handler_fn(
+                    |controller: ::std::sync::Arc<#self_ty>, mut arguments| async move {
+                        #(#bindings)*
+                        controller.#method_name(#(#arguments),*).await
+                    },
+                ),
+            )
+            .expect("the macro-validated route path is valid")
+            #(#parameter_calls)*
+            #(.guard(#guards))*
+            #(.interceptor(#interceptors))*
+            #(.middleware(#middlewares))*
+            #cache_call
+            #openapi_call
+        },
+        has_openapi,
+    ))
 }
 
 fn take_extractor(
@@ -432,63 +447,42 @@ fn take_extractor(
         match name.as_str() {
             "body" => {
                 let value = quote!(::ironic::JsonBody::<#argument_type>::new());
-                if extractor.replace(value).is_some() {
-                    return Err(syn::Error::new_spanned(
-                        argument_name,
-                        "a route parameter must have exactly one extractor attribute",
-                    ));
-                }
+                set_extractor(&mut extractor, value, argument_name)?;
                 pipes.push(quote!(::ironic::validate_for::<#argument_type>()));
             }
             "form" => {
                 let value = quote!(::ironic::FormBody::<#argument_type>::new());
-                if extractor.replace(value).is_some() {
-                    return Err(syn::Error::new_spanned(
-                        argument_name,
-                        "a route parameter must have exactly one extractor attribute",
-                    ));
-                }
+                set_extractor(&mut extractor, value, argument_name)?;
                 pipes.push(quote!(::ironic::validate_for::<#argument_type>()));
             }
             "query" => {
                 let value = quote!(::ironic::QueryParameters::<#argument_type>::new());
-                if extractor.replace(value).is_some() {
-                    return Err(syn::Error::new_spanned(
-                        argument_name,
-                        "a route parameter must have exactly one extractor attribute",
-                    ));
-                }
+                set_extractor(&mut extractor, value, argument_name)?;
                 pipes.push(quote!(::ironic::validate_for::<#argument_type>()));
             }
             "param" => {
                 let name = optional_name(&attr, argument_name)?;
                 let value = quote!(::ironic::PathParameter::<#argument_type>::new(#name));
-                if extractor.replace(value).is_some() {
-                    return Err(syn::Error::new_spanned(
-                        argument_name,
-                        "a route parameter must have exactly one extractor attribute",
-                    ));
-                }
+                set_extractor(&mut extractor, value, argument_name)?;
             }
             "header" => {
                 let name = optional_name(&attr, argument_name)?;
                 let value = quote!(::ironic::HeaderParameter::<#argument_type>::new(#name));
-                if extractor.replace(value).is_some() {
-                    return Err(syn::Error::new_spanned(
-                        argument_name,
-                        "a route parameter must have exactly one extractor attribute",
-                    ));
-                }
+                set_extractor(&mut extractor, value, argument_name)?;
+            }
+            "raw_body" => {
+                let value = quote!(::ironic::RawBody);
+                set_extractor(&mut extractor, value, argument_name)?;
+            }
+            "cookie" => {
+                let name = optional_name(&attr, argument_name)?;
+                let value = quote!(::ironic::CookieParameter::<#argument_type>::new(#name));
+                set_extractor(&mut extractor, value, argument_name)?;
             }
             "decorator" => {
                 let extractor_type: Type = attr.parse_args()?;
-                let value = quote!(#extractor_type::new());
-                if extractor.replace(value).is_some() {
-                    return Err(syn::Error::new_spanned(
-                        argument_name,
-                        "a route parameter must have exactly one extractor attribute",
-                    ));
-                }
+                let value = quote!(<#extractor_type>::new());
+                set_extractor(&mut extractor, value, argument_name)?;
             }
             "pipe" => {
                 let pipe_fn: Expr = attr.parse_args()?;
@@ -503,10 +497,24 @@ fn take_extractor(
     let extractor = extractor.ok_or_else(|| {
         syn::Error::new_spanned(
             argument_name,
-            "route parameters require one of `#[body]`, `#[form]`, `#[query]`, `#[param]`, `#[header]`, or `#[decorator(ExtractorType)]`",
+            "route parameters require one of `#[body]`, `#[form]`, `#[query]`, `#[param]`, `#[header]`, `#[cookie]`, `#[raw_body]`, or `#[decorator(ExtractorType)]`",
         )
     })?;
     Ok((extractor, pipes))
+}
+
+fn set_extractor(
+    extractor: &mut Option<TokenStream>,
+    value: TokenStream,
+    argument_name: &syn::Ident,
+) -> syn::Result<()> {
+    if extractor.replace(value).is_some() {
+        return Err(syn::Error::new_spanned(
+            argument_name,
+            "a route parameter must have exactly one extractor attribute",
+        ));
+    }
+    Ok(())
 }
 
 fn optional_name(attr: &Attribute, argument_name: &syn::Ident) -> syn::Result<LitStr> {

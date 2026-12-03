@@ -218,6 +218,79 @@ impl AuthController {
 
 > `#[guard(...)]` accepts any expression that evaluates to a type implementing `Guard`. Multiple `#[guard]` attributes on the same item add guards in the order they appear.
 
+## Injectable guards — using services from the DI container
+
+A guard written as `#[guard(MyGuard::new(..))]` is built once, when the
+controller is defined, so it cannot receive injected services. When a guard
+needs a repository, a cache, or configuration, make it a provider and reference
+it with `Inject`:
+
+```rust
+use std::sync::Arc;
+use ironic::prelude::*;
+
+#[derive(Injectable)]
+struct PostOwnerGuard {
+    posts: Arc<PostsRepository>,   // injected like in any provider
+}
+
+impl Guard for PostOwnerGuard {
+    fn can_activate<'a>(&'a self, ctx: &'a mut RequestContext) -> GuardFuture<'a> {
+        Box::pin(async move {
+            let id = ctx.request().path_parameter("id").unwrap_or_default();
+            let user = current_user_id(ctx)?;
+            match self.posts.author_of(id).await? {
+                Some(author) if author == user => Ok(GuardDecision::Allow),
+                Some(_) => Ok(GuardDecision::Deny),
+                None => Err(HttpError::not_found("POST_NOT_FOUND", "no such post")),
+            }
+        })
+    }
+}
+
+#[controller("/posts")]
+#[derive(Injectable)]
+struct PostsController { /* … */ }
+
+#[routes]
+impl PostsController {
+    #[delete("/:id")]
+    #[guard(Inject::<PostOwnerGuard>::new())]
+    async fn delete(&self, #[param] id: u64) -> Result<(), HttpError> { /* … */ }
+}
+
+#[derive(Module)]
+#[module(
+    providers = [PostsRepository, PostOwnerGuard],   // register the guard
+    controllers = [PostsController],
+)]
+struct PostsModule;
+```
+
+- **Checked at startup.** If `PostOwnerGuard` is not visible to the
+  controller's module, the application fails to start with
+  `RF_MODULE_MISSING_PROVIDER`, the same as a missing controller dependency.
+- **Scopes are respected.** The guard is resolved per request through the
+  request scope: a singleton guard is built once; a guard marked
+  `#[injectable(scope = "request")]` is built once per request and shares
+  request-scoped providers with the controller handling that request.
+- **Interceptors too.** `#[interceptor(Inject::<AuditInterceptor>::new())]`
+  works the same way.
+
+### Resolving a single service inside a guard
+
+Any guard, interceptor, middleware, or extractor can also resolve a provider
+on the spot:
+
+```rust
+let flags = ctx.resolve::<FeatureFlags>().await?;
+```
+
+If the provider is not registered this fails with
+`500 IRONIC_DI_RESOLUTION_FAILED` (the cause is logged, not sent to the
+client), and it is only detected when the request runs. Prefer `Inject` when
+you can, so mistakes surface at startup.
+
 ## Guard vs Middleware — when to use which
 
 | Concern | Use a Guard | Use Middleware |

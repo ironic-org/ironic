@@ -1001,6 +1001,13 @@ fn compile_module(
             &visible,
             definitions,
         )?;
+        validate_dependencies(
+            id,
+            controller.key(),
+            &controller.pipeline_dependencies(),
+            &visible,
+            definitions,
+        )?;
     }
 
     Ok(CompiledModule {

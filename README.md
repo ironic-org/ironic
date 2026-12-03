@@ -34,7 +34,11 @@ ironic start
 - **Security middleware** — CORS, rate limiting, security headers (HSTS, CSP, X-Content-Type-Options, X-Frame-Options), CSRF protection
 - **Response compression** — gzip, brotli, and zstd via `AxumAdapter::compression()`
 - **Procedural macros** — `#[derive(Injectable)]`, `#[Module]`, `#[controller]`, `#[get]`, `#[post]`, `#[derive(Serializable)]`
-- **Testing utilities** — in-process test app, provider overrides, fluent assertions
+- **Authorization** — role/permission guards with inheritance and wildcards, request-aware policies, hashed API keys
+- **Idempotency keys** — safe retries for POST/PATCH with response replay
+- **Background jobs** — in-process queue with retries, backoff, delays, timeouts, and a dead-letter list
+- **Email and file storage** — `Mailer` (SMTP or in-memory) and `Storage` (local disk or in-memory) behind swappable traits
+- **Testing utilities** — in-process test app, provider overrides, global middleware, fluent assertions
 - **CLI** — project scaffolding, code generators, doctor command
 - **OpenAPI** — automatic schema generation, Swagger UI
 - **Integrations** — SQLx, SeaORM, Diesel, MongoDB, Redis, JWT, and OAuth
